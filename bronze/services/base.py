@@ -1,0 +1,235 @@
+import logging
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+from bronze.auth.azure_auth import get_azure_credential
+from bronze.config.job_params import JobParams
+from bronze.config.table_config import TableConfig
+from bronze.core.iceberg import save_to_iceberg
+from bronze.core.metadata import stamp_metadata
+from bronze.utils.metrics import fetch_metrics
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ResourceFetcher:
+    """Declares how to fetch one type of resource from Azure SDK."""
+
+    sdk_client_class: type
+    list_method: str  # dot-path, e.g. "virtual_machines.list_all"
+    field_mapping: dict  # azure_attr dot-path → output field name
+    table_config: TableConfig
+    fallback_list_method: Optional[str] = None  # per-RG fallback
+    filter_fn: Optional[Callable] = None
+
+
+@dataclass(frozen=True)
+class MetricSpec:
+    """Declares a single metric and how to aggregate it.
+
+    aggregation: "Average" or "Percentile"
+    percentile: only used when aggregation is "Percentile" (e.g. 90 for p90)
+    """
+
+    metric_name: str
+    unit: str = ""  # e.g. "Percent", "Bytes", "Count"
+    aggregation: str = "Average"  # "Average" or "Percentile"
+    percentile: int = 90
+
+
+@dataclass(frozen=True)
+class MetricDefinition:
+    """Declares what metrics to collect for a service's primary resources."""
+
+    metric_specs: list  # list of MetricSpec
+    resource_id_field: str  # field name in fetched records holding the Azure resource ID
+    table_config: TableConfig
+
+
+@dataclass(frozen=True)
+class ServiceDefinition:
+    """Complete declaration of an Azure service — pure config, no logic."""
+
+    name: str  # e.g. "VM"
+    namespace: str  # e.g. "Microsoft.Compute/virtualMachines"
+    resource_fetchers: list  # list of ResourceFetcher
+    metrics: Optional[MetricDefinition] = None
+
+
+def _resolve_attr(obj, dot_path: str):
+    """Navigate a dot-separated attribute path on an object.
+
+    Handles both object attributes and dict keys at each level.
+    Returns None if any segment is missing.
+    """
+    current = obj
+    for segment in dot_path.split("."):
+        if current is None:
+            return None
+        if isinstance(current, dict):
+            current = current.get(segment)
+        else:
+            current = getattr(current, segment, None)
+    return current
+
+
+def _resolve_method(obj, dot_path: str):
+    """Navigate a dot-separated path to reach a callable method on an SDK client."""
+    current = obj
+    for segment in dot_path.split("."):
+        current = getattr(current, segment)
+    return current
+
+
+class AzureServiceRunner:
+    """Executes a ServiceDefinition: fetches resources, metrics, saves to Iceberg.
+
+    This is the single class that does ALL the work. Services are just config.
+    """
+
+    def __init__(self, spark, params: JobParams, definition: ServiceDefinition, dry_run: bool = False):
+        self.spark = spark
+        self.params = params
+        self.definition = definition
+        self.dry_run = dry_run
+        self.credential = get_azure_credential()
+
+    def run(self) -> dict:
+        """Run the service. Returns a dict of fetched data keyed by table name.
+
+        In dry_run mode, skips Iceberg saves and just returns the data.
+        """
+        logger.info("Running service: %s", self.definition.name)
+
+        results = {}
+        primary_resources = []
+        for i, fetcher in enumerate(self.definition.resource_fetchers):
+            resources = self._fetch_resources(fetcher)
+            results[fetcher.table_config.table_name] = resources
+            if not self.dry_run:
+                save_to_iceberg(self.spark, resources, fetcher.table_config, self.params)
+            if i == 0:
+                primary_resources = resources
+
+        if self.definition.metrics and primary_resources:
+            metrics = self._fetch_all_metrics(primary_resources)
+            results[self.definition.metrics.table_config.table_name] = metrics
+            if not self.dry_run:
+                save_to_iceberg(
+                    self.spark, metrics, self.definition.metrics.table_config, self.params
+                )
+
+        logger.info("Completed service: %s", self.definition.name)
+        return results
+
+    def _fetch_resources(self, fetcher: ResourceFetcher) -> list:
+        """Fetch resources using the SDK client and method declared in the fetcher config."""
+        client = fetcher.sdk_client_class(
+            self.credential, self.params.subscription_id
+        )
+
+        list_fn = _resolve_method(client, fetcher.list_method)
+        raw_items = list(list_fn())
+
+        # Fallback: if primary list returns nothing and a fallback is configured,
+        # iterate over resource groups
+        if not raw_items and fetcher.fallback_list_method:
+            logger.info(
+                "Primary list returned 0 results for %s, trying per-RG fallback.",
+                fetcher.list_method,
+            )
+            raw_items = self._fetch_via_resource_groups(client, fetcher)
+
+        records = []
+        for item in raw_items:
+            record = {}
+            for azure_path, output_field in fetcher.field_mapping.items():
+                record[output_field] = _resolve_attr(item, azure_path)
+            stamp_metadata(record, self.params)
+
+            if fetcher.filter_fn and not fetcher.filter_fn(record):
+                continue
+            records.append(record)
+
+        logger.info(
+            "Fetched %d records via %s", len(records), fetcher.list_method
+        )
+        return records
+
+    def _fetch_via_resource_groups(self, client, fetcher: ResourceFetcher) -> list:
+        """Fallback: list resources per resource group when list_all returns nothing."""
+        from azure.mgmt.resource import ResourceManagementClient
+
+        resource_client = ResourceManagementClient(
+            self.credential, self.params.subscription_id
+        )
+        all_items = []
+        fallback_fn_name = fetcher.fallback_list_method
+
+        for rg in resource_client.resource_groups.list():
+            try:
+                list_fn = _resolve_method(client, fallback_fn_name)
+                items = list(list_fn(rg.name))
+                all_items.extend(items)
+            except Exception:
+                logger.warning(
+                    "Failed to list resources in RG %s via %s",
+                    rg.name,
+                    fallback_fn_name,
+                    exc_info=True,
+                )
+        return all_items
+
+    def _fetch_all_metrics(self, primary_resources: list) -> list:
+        """Fetch metrics for all primary resources."""
+        from datetime import datetime, timezone
+
+        from azure.mgmt.monitor import MonitorManagementClient
+
+        metrics_def = self.definition.metrics
+        monitor_client = MonitorManagementClient(
+            self.credential, self.params.subscription_id
+        )
+
+        job_runtime_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f UTC")
+
+        # Build a lookup from metric_name → unit
+        unit_by_metric = {}
+        for spec in metrics_def.metric_specs:
+            if spec.metric_name not in unit_by_metric:
+                unit_by_metric[spec.metric_name] = spec.unit
+
+        all_metrics = []
+        for resource in primary_resources:
+            resource_id = resource.get(metrics_def.resource_id_field)
+            if not resource_id:
+                continue
+
+            resource_name = resource.get("name", "")
+            region = resource.get("region", "")
+
+            rows = fetch_metrics(
+                monitor_client=monitor_client,
+                resource_id=resource_id,
+                metric_specs=metrics_def.metric_specs,
+                window_days=self.params.window_days,
+            )
+            for row in rows:
+                stamp_metadata(row, self.params)
+                row["resource_id"] = resource_id
+                row["resource_name"] = resource_name
+                row["service_name"] = self.definition.name
+                row["namespace"] = self.definition.namespace
+                row["region"] = region
+                row["unit"] = unit_by_metric.get(row["metric_name"], "")
+                row["date"] = row["timestamp"][:10]  # YYYY-MM-DD
+                row["job_runtime_utc"] = job_runtime_utc
+            all_metrics.extend(rows)
+
+        logger.info(
+            "Fetched %d metric rows for %d resources",
+            len(all_metrics),
+            len(primary_resources),
+        )
+        return all_metrics
