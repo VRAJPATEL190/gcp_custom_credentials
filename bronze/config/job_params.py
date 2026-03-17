@@ -8,7 +8,7 @@ class JobParams:
     job_name: str
     window_days: int
     active_services: list
-    subscription_id: str
+    subscription_id: str  # single ID or empty string for all subscriptions
     client_id: str
     account_id: str
     iceberg_catalog: str
@@ -27,7 +27,7 @@ def parse_job_params(raw_args: dict) -> JobParams:
         job_name=raw_args.get("JOB_NAME", "bronze-ingestion"),
         window_days=int(raw_args.get("WINDOW_DAYS", "7")),
         active_services=active_services,
-        subscription_id=raw_args["SUBSCRIPTION_ID"],
+        subscription_id=raw_args.get("SUBSCRIPTION_ID", ""),
         client_id=raw_args["CLIENT_ID"],
         account_id=raw_args["ACCOUNT_ID"],
         iceberg_catalog=raw_args.get("ICEBERG_CATALOG", "glue_catalog"),

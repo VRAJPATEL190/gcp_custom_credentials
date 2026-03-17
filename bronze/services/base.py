@@ -141,12 +141,28 @@ class AzureServiceRunner:
             )
             raw_items = self._fetch_via_resource_groups(client, fetcher)
 
+        from datetime import datetime, timezone
+
+        job_runtime_utc = datetime.now(timezone.utc)
+
+        import json
+
         records = []
         for item in raw_items:
             record = {}
             for azure_path, output_field in fetcher.field_mapping.items():
-                record[output_field] = _resolve_attr(item, azure_path)
+                value = _resolve_attr(item, azure_path)
+                if isinstance(value, (dict, list)):
+                    value = json.dumps(value)
+                record[output_field] = value
             stamp_metadata(record, self.params)
+            record["service_name"] = self.definition.name
+            record["job_runtime_utc"] = job_runtime_utc
+
+            # Extract resource_group from Azure resource ID
+            resource_id = record.get("resource_id", "")
+            if resource_id and "/resourceGroups/" in resource_id:
+                record["resource_group"] = resource_id.split("/resourceGroups/")[1].split("/")[0]
 
             if fetcher.filter_fn and not fetcher.filter_fn(record):
                 continue
@@ -192,7 +208,7 @@ class AzureServiceRunner:
             self.credential, self.params.subscription_id
         )
 
-        job_runtime_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f UTC")
+        job_runtime_utc = datetime.now(timezone.utc)
 
         # Build a lookup from metric_name → unit
         unit_by_metric = {}
@@ -206,7 +222,7 @@ class AzureServiceRunner:
             if not resource_id:
                 continue
 
-            resource_name = resource.get("name", "")
+            resource_name = resource.get("resource_name", "")
             region = resource.get("region", "")
 
             rows = fetch_metrics(
@@ -223,8 +239,11 @@ class AzureServiceRunner:
                 row["namespace"] = self.definition.namespace
                 row["region"] = region
                 row["unit"] = unit_by_metric.get(row["metric_name"], "")
-                row["date"] = row["timestamp"][:10]  # YYYY-MM-DD
+                row["metric_unit"] = row["unit"]
+                row["metric_date"] = row["timestamp"][:10]  # YYYY-MM-DD
+                row["date"] = row["timestamp"][:10]
                 row["job_runtime_utc"] = job_runtime_utc
+                row.pop("timestamp", None)
             all_metrics.extend(rows)
 
         logger.info(
