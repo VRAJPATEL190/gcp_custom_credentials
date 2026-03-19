@@ -10,7 +10,6 @@ class JobParams:
     active_services: list
     subscription_id: str  # single ID or empty string for all subscriptions
     client_id: str
-    account_id: str
     iceberg_catalog: str
     iceberg_database: str
     s3_bucket: str
@@ -29,7 +28,6 @@ def parse_job_params(raw_args: dict) -> JobParams:
         active_services=active_services,
         subscription_id=raw_args.get("SUBSCRIPTION_ID", ""),
         client_id=raw_args["CLIENT_ID"],
-        account_id=raw_args["ACCOUNT_ID"],
         iceberg_catalog=raw_args.get("ICEBERG_CATALOG", "glue_catalog"),
         iceberg_database=raw_args.get("ICEBERG_DATABASE", "bronze"),
         s3_bucket=raw_args["S3_BUCKET"],

@@ -198,7 +198,8 @@ class AzureServiceRunner:
         return all_items
 
     def _fetch_all_metrics(self, primary_resources: list) -> list:
-        """Fetch metrics for all primary resources."""
+        """Fetch metrics for all primary resources using parallel threads."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
         from datetime import datetime, timezone
 
         from azure.mgmt.monitor import MonitorManagementClient
@@ -216,11 +217,10 @@ class AzureServiceRunner:
             if spec.metric_name not in unit_by_metric:
                 unit_by_metric[spec.metric_name] = spec.unit
 
-        all_metrics = []
-        for resource in primary_resources:
+        def _fetch_one(resource: dict) -> list:
             resource_id = resource.get(metrics_def.resource_id_field)
             if not resource_id:
-                continue
+                return []
 
             resource_name = resource.get("resource_name", "")
             region = resource.get("region", "")
@@ -244,7 +244,25 @@ class AzureServiceRunner:
                 row["date"] = row["timestamp"][:10]
                 row["job_runtime_utc"] = job_runtime_utc
                 row.pop("timestamp", None)
-            all_metrics.extend(rows)
+            return rows
+
+        all_metrics = []
+        max_workers = min(20, len(primary_resources))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(_fetch_one, resource): resource
+                for resource in primary_resources
+            }
+            for future in as_completed(futures):
+                try:
+                    all_metrics.extend(future.result())
+                except Exception:
+                    resource = futures[future]
+                    logger.warning(
+                        "Failed to fetch metrics for resource %s",
+                        resource.get("resource_id", "unknown"),
+                        exc_info=True,
+                    )
 
         logger.info(
             "Fetched %d metric rows for %d resources",

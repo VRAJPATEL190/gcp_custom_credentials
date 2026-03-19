@@ -63,7 +63,7 @@ VM_DISKS_TABLE = TableConfig(
 )
 
 VM_METRICS_TABLE = TableConfig(
-    table_name="bronze_azure_metrics",
+    table_name="bronze_azure_metrics_v2",
     s3_path_suffix="azure/metrics",
     key_columns=("client_id", "account_id", "resource_id", "date", "metric_name", "aggregation_type"),
     partition_columns=("client_id", "account_id", "year_month"),
@@ -141,7 +141,7 @@ VM_SERVICE = ServiceDefinition(
     metrics=MetricDefinition(
         metric_specs=[
             MetricSpec("Percentage CPU", unit="Percent", aggregation="Average"),
-            MetricSpec("Percentage CPU", unit="Percent", aggregation="Percentile", percentile=90),
+            # MetricSpec("Percentage CPU", unit="Percent", aggregation="Percentile", percentile=90),
             # MetricSpec("Available Memory Bytes", unit="Bytes", aggregation="Average"),
             # MetricSpec("Available Memory Bytes", unit="Bytes", aggregation="Percentile", percentile=90),
             # MetricSpec("Disk Read Bytes", unit="Bytes", aggregation="Average"),

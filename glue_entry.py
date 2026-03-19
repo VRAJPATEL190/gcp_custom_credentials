@@ -19,7 +19,6 @@ REQUIRED_ARGS = [
     "WINDOW_DAYS",
     "ACTIVE_SERVICES",
     "CLIENT_ID",
-    "ACCOUNT_ID",
     "S3_BUCKET",
     "ICEBERG_DATABASE",
 ]
@@ -38,7 +37,7 @@ def _get_subscription_ids(credential, explicit_id: str) -> list:
     if explicit_id:
         return [explicit_id]
 
-    from azure.mgmt.resource import SubscriptionClient
+    from azure.mgmt.resource.subscriptions import SubscriptionClient
 
     sub_client = SubscriptionClient(credential)
     subs = [s.subscription_id for s in sub_client.subscriptions.list()]
@@ -74,7 +73,6 @@ def main():
             active_services=params.active_services,
             subscription_id=sub_id,
             client_id=params.client_id,
-            account_id=params.account_id,
             iceberg_catalog=params.iceberg_catalog,
             iceberg_database=params.iceberg_database,
             s3_bucket=params.s3_bucket,
