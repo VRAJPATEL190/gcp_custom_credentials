@@ -55,7 +55,7 @@ ACR_REGISTRIES_TABLE = TableConfig(
 
 ACR_METRICS_TABLE = TableConfig(
     # Shared metrics table used by VM; reuse the same by convention.
-    table_name="bronze_azure_metrics",
+    table_name="bronze_azure_metrics_v2",
     s3_path_suffix="azure/metrics",
     key_columns=("client_id", "account_id", "resource_id", "date", "metric_name", "aggregation_type"),
     partition_columns=("client_id", "account_id", "year_month"),

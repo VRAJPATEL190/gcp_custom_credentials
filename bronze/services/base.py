@@ -240,8 +240,8 @@ class AzureServiceRunner:
                 row["region"] = region
                 row["unit"] = unit_by_metric.get(row["metric_name"], "")
                 row["metric_unit"] = row["unit"]
+                row["date"] = row["timestamp"]  # full hourly timestamp from Azure Monitor
                 row["metric_date"] = row["timestamp"][:10]  # YYYY-MM-DD
-                row["date"] = row["timestamp"][:10]
                 row["job_runtime_utc"] = job_runtime_utc
                 row.pop("timestamp", None)
             return rows
