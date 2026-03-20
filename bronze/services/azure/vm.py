@@ -140,8 +140,8 @@ VM_SERVICE = ServiceDefinition(
     ],
     metrics=MetricDefinition(
         metric_specs=[
-            MetricSpec("Percentage CPU", unit="Percent", aggregation="Average"),
-            # MetricSpec("Percentage CPU", unit="Percent", aggregation="Percentile", percentile=90),
+            MetricSpec("Percentage CPU", unit="Percent", aggregation="Average", interval="PT5M"),
+            # MetricSpec("Percentage CPU", unit="Percent", aggregation="Percentile", percentile=90, interval="PT5M"),
             # MetricSpec("Available Memory Bytes", unit="Bytes", aggregation="Average"),
             # MetricSpec("Available Memory Bytes", unit="Bytes", aggregation="Percentile", percentile=90),
             # MetricSpec("Disk Read Bytes", unit="Bytes", aggregation="Average"),

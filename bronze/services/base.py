@@ -26,16 +26,16 @@ class ResourceFetcher:
 
 @dataclass(frozen=True)
 class MetricSpec:
-    """Declares a single metric and how to aggregate it.
+    """Declares a single metric to fetch from Azure Monitor.
 
-    aggregation: "Average" or "Percentile"
-    percentile: only used when aggregation is "Percentile" (e.g. 90 for p90)
+    aggregation: passed directly to Azure Monitor (e.g. Average, Maximum, Minimum, Total, Count)
+    interval: Azure Monitor granularity (e.g. PT1H, PT5M, P1D)
     """
 
     metric_name: str
     unit: str = ""  # e.g. "Percent", "Bytes", "Count"
-    aggregation: str = "Average"  # "Average" or "Percentile"
-    percentile: int = 90
+    aggregation: str = "Average"  # e.g. "Average", "Maximum", "Minimum", "Total", "Count"
+    interval: str = "PT1H"  # Azure Monitor interval, e.g. "PT1H", "PT5M", "P1D"
 
 
 @dataclass(frozen=True)
