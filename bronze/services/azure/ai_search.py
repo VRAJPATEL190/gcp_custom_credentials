@@ -51,8 +51,6 @@ AI_SEARCH_TABLE = TableConfig(
         "semantic_search": "string",  # disabled | free | standard
         "disable_local_auth": "string",
         "upgrade_available": "string",
-        # Creation
-        "created_at": "string",      # from system_data.created_at, ISO string
         # Misc
         "tags": "string",
         # Standard runner / metadata fields
@@ -117,8 +115,6 @@ AI_SEARCH_FIELD_MAPPING = {
     "semantic_search": "semantic_search",
     "disable_local_auth": "disable_local_auth",
     "upgrade_available": "upgrade_available",
-    # Creation timestamp (system_data is a nested object populated by ARM)
-    "system_data.created_at": "created_at",
     # Tags (dict → JSON string by runner)
     "tags": "tags",
 }
