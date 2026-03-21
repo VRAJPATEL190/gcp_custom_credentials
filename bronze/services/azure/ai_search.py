@@ -178,6 +178,12 @@ AI_SEARCH_SERVICE = ServiceDefinition(
             # Total is the correct aggregation — it counts actual documents processed,
             # unlike Average which would give a meaningless within-interval mean.
             MetricSpec("DocumentsProcessedCount", unit="Count", aggregation="Total", interval="PT1M"),
+            # SkillExecutionCount: Azure Monitor may return points for Count but not Total (or vice
+            # versa). fetch_metrics issues one API call per (name, interval, aggregation), so we
+            # declare both. If neither returns data, there were no skill executions in the window
+            # (no skillsets / indexer skills / activity) — not a pipeline bug.
+            # MetricSpec("SkillExecutionCount", unit="Count", aggregation="Total", interval="PT1M"),
+            # MetricSpec("SkillExecutionCount", unit="Count", aggregation="Count", interval="PT1M"),
         ],
         resource_id_field="resource_id",
         table_config=AI_SEARCH_METRICS_TABLE,
