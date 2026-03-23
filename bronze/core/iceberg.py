@@ -42,7 +42,7 @@ def save_to_iceberg(
     Returns the number of records written.
     """
     import pandas as pd
-    from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType, TimestampType
+    from pyspark.sql.types import DoubleType, IntegerType, LongType, StringType, StructField, StructType, TimestampType
 
     if not records:
         logger.info("No records to save for %s, skipping.", table_config.table_name)
@@ -58,7 +58,7 @@ def save_to_iceberg(
     pdf = pdf[[c for c in table_config.column_schema if c in pdf.columns]]
 
     # Build explicit Spark schema to avoid type inference failures on all-None columns
-    type_map = {"string": StringType(), "int": IntegerType(), "double": DoubleType(), "timestamp": TimestampType()}
+    type_map = {"string": StringType(), "int": IntegerType(), "long": LongType(), "bigint": LongType(), "double": DoubleType(), "timestamp": TimestampType()}
     spark_schema = StructType([
         StructField(col, type_map.get(dtype, StringType()), nullable=True)
         for col, dtype in table_config.column_schema.items()

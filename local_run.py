@@ -40,8 +40,8 @@ logging.getLogger("boto3").setLevel(logging.WARNING)
 # Configure your subscription IDs here
 # ---------------------------------------------------------------------------
 SUBSCRIPTION_IDS = [
-    "c3084132-a38d-4238-b7fa-ac71d00f770f",
-    # "YOUR-SUBSCRIPTION-ID-2",
+    # "c3084132-a38d-4238-b7fa-ac71d00f770f",
+    "69fc3885-7797-4f0b-922a-2d6565cb8bed",
     # "YOUR-SUBSCRIPTION-ID-3",
 ]
 
@@ -83,8 +83,8 @@ def print_table(name: str, records: list, max_rows: int) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="Local test runner for Azure bronze ingestion")
-    parser.add_argument("--services", default="VM", help="Comma-separated service names (default: VM)")
-    parser.add_argument("--window-days", type=int, default=7, help="Metrics lookback days (default: 7)")
+    parser.add_argument("--services", default="SQL_DB", help="Comma-separated service names (default: VM)")
+    parser.add_argument("--window-days", type=int, default=3, help="Metrics lookback days (default: 7)")
     parser.add_argument("--max-resources", type=int, default=0, help="Limit metrics fetch to first N resources (0=all)")
     parser.add_argument("--max-rows", type=int, default=20, help="Max rows to display per table (default: 20)")
     parser.add_argument("--client-id", default="local-test", help="Client ID for metadata stamping")
