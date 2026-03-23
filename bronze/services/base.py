@@ -135,11 +135,11 @@ class AzureServiceRunner:
         # Fallback: if primary list returns nothing and a fallback is configured,
         # iterate over resource groups
         if not raw_items and fetcher.fallback_list_method:
-            logger.info(
-                "Primary list returned 0 results for %s, trying per-RG fallback.",
-                fetcher.list_method,
-            )
-            raw_items = self._fetch_via_resource_groups(client, fetcher)
+                logger.info(
+                    "Primary list returned 0 results for %s, trying per-RG fallback.",
+                    fetcher.list_method,
+                )
+                raw_items = self._fetch_via_resource_groups(client, fetcher)
 
         from datetime import datetime, timezone
 

@@ -1,8 +1,27 @@
 import logging
+import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_interval_minutes(interval: str) -> int:
+    """Parse an ISO 8601 duration (e.g. PT5M, PT1H, P1D) into minutes."""
+    m = re.match(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?", interval)
+    if not m:
+        return 5  # safe default
+    days = int(m.group(1) or 0)
+    hours = int(m.group(2) or 0)
+    minutes = int(m.group(3) or 0)
+    return days * 1440 + hours * 60 + minutes
+
+
+def _floor_timestamp(ts: datetime, interval_minutes: int) -> datetime:
+    """Round a timestamp down to the nearest interval boundary."""
+    total_minutes = ts.hour * 60 + ts.minute
+    floored_minutes = (total_minutes // interval_minutes) * interval_minutes
+    return ts.replace(hour=floored_minutes // 60, minute=floored_minutes % 60, second=0, microsecond=0)
 
 
 def fetch_metrics(
@@ -37,12 +56,14 @@ def fetch_metrics(
                 interval=interval,
                 aggregation=aggregation,
             )
+            interval_minutes = _parse_interval_minutes(interval)
             data = _extract_data_points(response, aggregation)
             for ts, value in data:
+                floored = _floor_timestamp(ts, interval_minutes)
                 all_rows.append({
                     "metric_name": metric_name,
                     "aggregation_type": aggregation,
-                    "timestamp": ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "timestamp": floored.strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "metric_value": round(value, 6),
                 })
         except Exception:
