@@ -185,17 +185,17 @@ VPN_GATEWAY_SERVICE = ServiceDefinition(
             # Tunnel throughput — core cost/usage signals
             MetricSpec("TunnelIngressBytes", unit="Bytes", aggregation="Total", interval="P1D"),
             MetricSpec("TunnelEgressBytes", unit="Bytes", aggregation="Total", interval="P1D"),
-            MetricSpec("AverageBandwidth", unit="BytesPerSecond", aggregation="Average", interval="P1D"),
+            MetricSpec("AverageBandwidth", unit="BytesPerSecond", aggregation="Average", interval="PT5M"),
             # Packet counts
             MetricSpec("TunnelIngressPackets", unit="Count", aggregation="Total", interval="P1D"),
             MetricSpec("TunnelEgressPackets", unit="Count", aggregation="Total", interval="P1D"),
             # Flow and connection counts
             MetricSpec("TunnelTotalFlowCount", unit="Count", aggregation="Total", interval="P1D"),
-            MetricSpec("P2SConnectionCount", unit="Count", aggregation="Average", interval="P1D"),
+            MetricSpec("P2SConnectionCount", unit="Count", aggregation="Average", interval="PT5M"),
             # BGP health
             MetricSpec("BgpRoutesLearned", unit="Count", aggregation="Total", interval="P1D"),
             MetricSpec("BgpRoutesAdvertised", unit="Count", aggregation="Total", interval="P1D"),
-            MetricSpec("BgpPeerStatus", unit="Count", aggregation="Average", interval="P1D"),
+            MetricSpec("BgpPeerStatus", unit="Count", aggregation="Average", interval="PT5M"),
             # Packet drops (reliability / troubleshooting)
             # MetricSpec("TunnelEgressPacketDropCount", unit="Count", aggregation="Total", interval="P1D"),
             # MetricSpec("TunnelIngressPacketDropTSMismatch", unit="Count", aggregation="Total", interval="P1D"),
