@@ -120,8 +120,9 @@ def _enrich_aca(record: dict) -> bool:
                     else:
                         record["memory_gb_provisioned"] = float(memory)
 
-    # Handle SKU names
-    if not record.get("sku_name"):
+    # Handle SKU names: Default to 'Standard' and replace 'Consumption' with 'Standard'
+    sku = record.get("sku_name")
+    if not sku or sku == "Consumption":
         record["sku_name"] = "Standard"
     
     record["arm_sku_name"] = record["sku_name"]
