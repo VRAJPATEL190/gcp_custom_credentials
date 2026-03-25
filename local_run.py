@@ -54,6 +54,7 @@ def build_params(subscription_id: str, args) -> JobParams:
         active_services=[s.strip().upper() for s in args.services.split(",")],
         subscription_id=subscription_id,
         client_id=args.client_id,
+        additional_client_id=getattr(args, "additional_client_id", ""),
         iceberg_catalog="local",
         iceberg_database="local",
         s3_bucket="local",
@@ -83,11 +84,12 @@ def print_table(name: str, records: list, max_rows: int) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="Local test runner for Azure bronze ingestion")
-    parser.add_argument("--services", default="SQL_DB", help="Comma-separated service names (default: VM)")
+    parser.add_argument("--services", default="REDIS", help="Comma-separated service names (default: VM)")
     parser.add_argument("--window-days", type=int, default=3, help="Metrics lookback days (default: 7)")
     parser.add_argument("--max-resources", type=int, default=0, help="Limit metrics fetch to first N resources (0=all)")
     parser.add_argument("--max-rows", type=int, default=20, help="Max rows to display per table (default: 20)")
     parser.add_argument("--client-id", default="local-test", help="Client ID for metadata stamping")
+    parser.add_argument("--additional-client-id", default="", help="Optional second client_id to duplicate data under")
     parser.add_argument("--json", action="store_true", help="Output raw JSON instead of tables")
     parser.add_argument("--csv", nargs="?", const="output", default=None,
                         help="Save tables as CSV files in the given directory (default: output/)")
