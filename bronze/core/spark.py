@@ -29,6 +29,10 @@ def create_spark_session(params: JobParams) -> SparkSession:
             f"spark.sql.catalog.{params.iceberg_catalog}.io-impl",
             "org.apache.iceberg.aws.s3.S3FileIO",
         )
+        .config(
+            "spark.sql.iceberg.merge.isolation-level",
+            "snapshot",
+        )
         .getOrCreate()
     )
     return spark

@@ -50,6 +50,8 @@ def save_to_iceberg(
 
     full_name = _full_table_name(params, table_config)
 
+    _ensure_table_exists(spark, params, table_config)
+
     pdf = pd.DataFrame(records)
     # Ensure columns match schema order and fill missing with None
     for col in table_config.column_schema:

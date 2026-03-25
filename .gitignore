@@ -1,2 +1,6 @@
+data-factory-env/
+*.pyc
 __pycache__/
 output/
+.env
+*.zip

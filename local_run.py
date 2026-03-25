@@ -40,9 +40,15 @@ logging.getLogger("boto3").setLevel(logging.WARNING)
 # Configure your subscription IDs here
 # ---------------------------------------------------------------------------
 SUBSCRIPTION_IDS = [
-    # "c3084132-a38d-4238-b7fa-ac71d00f770f",
+    "02d431a9-f0b4-4c39-aa57-345300a5fb09",
+    "f54772c4-b594-4cd7-8698-fd8e8579b6f5",
+    "93fcf901-800c-4112-a56c-32fb40fc907f",
+    "d9be0993-f75d-4b07-9ef2-72007a77f742",
     "69fc3885-7797-4f0b-922a-2d6565cb8bed",
-    # "YOUR-SUBSCRIPTION-ID-3",
+    "f685d077-fb1f-4a25-82a2-bb00ca9f24a0",
+    "9796af92-5b6c-4bc4-ac0d-ae6130ecbd7c",
+    "4ca40676-9641-42d0-abce-2c9930876d68",
+    "f18d779f-3856-427b-bed2-8acde42c1d9f",
 ]
 
 
@@ -84,7 +90,7 @@ def print_table(name: str, records: list, max_rows: int) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="Local test runner for Azure bronze ingestion")
-    parser.add_argument("--services", default="REDIS", help="Comma-separated service names (default: VM)")
+    parser.add_argument("--services", default="Azure Data Factory v2", help="Comma-separated service names (default: VM)")
     parser.add_argument("--window-days", type=int, default=3, help="Metrics lookback days (default: 7)")
     parser.add_argument("--max-resources", type=int, default=0, help="Limit metrics fetch to first N resources (0=all)")
     parser.add_argument("--max-rows", type=int, default=20, help="Max rows to display per table (default: 20)")
