@@ -83,7 +83,7 @@ def print_table(name: str, records: list, max_rows: int) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="Local test runner for Azure bronze ingestion")
-    parser.add_argument("--services", default="SQL_DB", help="Comma-separated service names (default: VM)")
+    parser.add_argument("--services", default="LOAD_BALANCER", help="Comma-separated service names (default: VM)")
     parser.add_argument("--window-days", type=int, default=3, help="Metrics lookback days (default: 7)")
     parser.add_argument("--max-resources", type=int, default=0, help="Limit metrics fetch to first N resources (0=all)")
     parser.add_argument("--max-rows", type=int, default=20, help="Max rows to display per table (default: 20)")

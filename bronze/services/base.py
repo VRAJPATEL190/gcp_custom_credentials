@@ -1,3 +1,4 @@
+import json
 import logging
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -55,6 +56,15 @@ class ServiceDefinition:
     namespace: str  # e.g. "Microsoft.Compute/virtualMachines"
     resource_fetchers: list  # list of ResourceFetcher
     metrics: Optional[MetricDefinition] = None
+
+
+class _AzureEncoder(json.JSONEncoder):
+    """JSON encoder that handles Azure SDK model objects by calling .as_dict()."""
+
+    def default(self, obj):
+        if hasattr(obj, "as_dict"):
+            return obj.as_dict()
+        return super().default(obj)
 
 
 def _resolve_attr(obj, dot_path: str):
@@ -145,15 +155,13 @@ class AzureServiceRunner:
 
         job_runtime_utc = datetime.now(timezone.utc)
 
-        import json
-
         records = []
         for item in raw_items:
             record = {}
             for azure_path, output_field in fetcher.field_mapping.items():
                 value = _resolve_attr(item, azure_path)
                 if isinstance(value, (dict, list)):
-                    value = json.dumps(value)
+                    value = json.dumps(value, cls=_AzureEncoder)
                 record[output_field] = value
             stamp_metadata(record, self.params)
             record["service_name"] = self.definition.name

@@ -79,6 +79,9 @@ def _extract_data_points(response, aggregation: str) -> list:
     """Pull (timestamp, value) pairs from an Azure Monitor response.
 
     Reads the field matching the aggregation type (e.g. dp.average, dp.maximum, dp.total).
+    When Azure returns a time bucket with no value (None) — which happens for idle resources
+    like load balancers with no traffic — the value is treated as 0.0 so the row is still
+    captured. If Azure returns an empty timeseries (no data array at all), no rows are emitted.
     """
     attr = aggregation.lower()
     data = []
@@ -86,6 +89,7 @@ def _extract_data_points(response, aggregation: str) -> list:
         for timeseries in metric.timeseries:
             for dp in timeseries.data:
                 value = getattr(dp, attr, None)
-                if value is not None:
-                    data.append((dp.time_stamp, value))
+                if value is None:
+                    value = 0.0  # Azure emits the bucket but no value → treat as zero
+                data.append((dp.time_stamp, value))
     return data

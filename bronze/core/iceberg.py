@@ -48,6 +48,7 @@ def save_to_iceberg(
         logger.info("No records to save for %s, skipping.", table_config.table_name)
         return 0
 
+    _ensure_table_exists(spark, params, table_config)
     full_name = _full_table_name(params, table_config)
 
     pdf = pd.DataFrame(records)
