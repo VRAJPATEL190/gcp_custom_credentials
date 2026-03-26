@@ -167,13 +167,13 @@ AI_SEARCH_SERVICE = ServiceDefinition(
         metric_specs=[
             # Confirmed Azure Monitor metrics for Microsoft.Search/searchServices.
             # StorageUsage is NOT available via Azure Monitor for search services.
-            MetricSpec("SearchQueriesPerSecond", unit="CountPerSecond", aggregation="Average", interval="PT1M"),
-            MetricSpec("SearchLatency", unit="Seconds", aggregation="Average", interval="PT1M"),
-            MetricSpec("ThrottledSearchQueriesPercentage", unit="Percent", aggregation="Average", interval="PT1M"),
+            MetricSpec("SearchQueriesPerSecond", unit="CountPerSecond", aggregation="Average", interval="PT5M"),
+            MetricSpec("SearchLatency", unit="Seconds", aggregation="Average", interval="PT5M"),
+            MetricSpec("ThrottledSearchQueriesPercentage", unit="Percent", aggregation="Average", interval="PT5M"),
             # DocumentsProcessedCount is the closest proxy for indexer activity.
             # Total is the correct aggregation — it counts actual documents processed,
             # unlike Average which would give a meaningless within-interval mean.
-            MetricSpec("DocumentsProcessedCount", unit="Count", aggregation="Total", interval="PT1M"),
+            MetricSpec("DocumentsProcessedCount", unit="Count", aggregation="Total", interval="P1D"),
             # SkillExecutionCount: Azure Monitor may return points for Count but not Total (or vice
             # versa). fetch_metrics issues one API call per (name, interval, aggregation), so we
             # declare both. If neither returns data, there were no skill executions in the window
