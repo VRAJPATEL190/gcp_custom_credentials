@@ -11,7 +11,7 @@ def _full_table_name(params: JobParams, table_config: TableConfig) -> str:
 
 
 def _ensure_table_exists(spark, params: JobParams, table_config: TableConfig) -> None:
-    """Create the Iceberg table if it doesn't already exist."""
+    """Create the Iceberg table if it doesn't already exist, and evolve schema if needed."""
     full_name = _full_table_name(params, table_config)
     s3_location = f"s3://{params.s3_bucket}/warehouse/{table_config.s3_path_suffix}"
 
@@ -29,6 +29,23 @@ def _ensure_table_exists(spark, params: JobParams, table_config: TableConfig) ->
         LOCATION '{s3_location}'
     """
     spark.sql(create_sql)
+
+    # Evolve schema if the table already existed but is missing columns
+    try:
+        existing_df = spark.table(full_name)
+        existing_cols = {col.lower() for col in existing_df.columns}
+        
+        missing_cols = []
+        for col, dtype in table_config.column_schema.items():
+            if col.lower() not in existing_cols:
+                missing_cols.append(f"`{col}` {dtype}")
+                
+        if missing_cols:
+            add_cols_sql = f"ALTER TABLE {full_name} ADD COLUMNS ({', '.join(missing_cols)})"
+            spark.sql(add_cols_sql)
+            logger.info("Evolved schema for %s with new columns: %s", full_name, missing_cols)
+    except Exception as e:
+        logger.warning("Failed to evolve schema for %s: %s", full_name, e)
 
 
 def save_to_iceberg(

@@ -38,6 +38,10 @@ DATA_FACTORY_RESOURCES_TABLE = TableConfig(
         "year_month": "string",
         "ingestion_timestamp": "string",
         "job_runtime_utc": "timestamp",
+        "sku_name": "string",
+        "integration_runtime_type": "string",
+        "node_size": "string",
+        "node_count": "string",
     },
 )
 
@@ -50,6 +54,7 @@ INTEGRATION_RUNTIME_TABLE = TableConfig(
     column_schema={
         "resource_id": "string",  # Parent Data Factory resource ID
         "factory_name": "string",
+        "ir_resource_id": "string",  # IR object resource ID
         "ir_name": "string",
         "ir_type": "string",  # Managed | SelfHosted | Azure
         "ir_state": "string",  # Started | Starting | Stopped | Stopping
@@ -99,6 +104,35 @@ DATA_FACTORY_METRICS_TABLE = TableConfig(
     },
 )
 
+# Combined Data Factory and Integration Runtime table
+DATA_FACTORY_COMBINED_TABLE = TableConfig(
+    table_name="bronze_azure_data_factory_ir",
+    s3_path_suffix="azure/data_factory/combined",
+    key_columns=("client_id", "account_id", "resource_id"),
+    partition_columns=("client_id", "account_id", "year_month"),
+    column_schema={
+        "resource_id": "string",
+        "resource_name": "string",
+        "resource_group": "string",
+        "region": "string",
+        "provisioning_state": "string",
+        "tags": "string",
+        "service_name": "string",
+        "client_id": "string",
+        "account_id": "string",
+        "cloud_name": "string",
+        "year_month": "string",
+        "ingestion_timestamp": "string",
+        "job_runtime_utc": "timestamp",
+        "ir_name": "string",
+        "sku_name": "string",
+        "sku_tier": "string",
+        "ir_type": "string",
+        "node_size": "string",
+        "node_count": "int",
+    },
+)
+
 # ---------------------------------------------------------------------------
 # Field mappings: Azure SDK attribute dot-path → output column name
 # ---------------------------------------------------------------------------
@@ -112,11 +146,50 @@ DATA_FACTORY_FIELD_MAPPING = {
 }
 
 INTEGRATION_RUNTIME_FIELD_MAPPING = {
+    "factory.id": "resource_id",
+    "factory.name": "factory_name",
+    "id": "ir_resource_id",  # raw IR object UUID; parent Data Factory ID is set explicitly in runner
     "name": "ir_name",
     "properties.type": "ir_type",
     "properties.state": "ir_state",
     "properties.description": "description",
+    "properties.compute_properties.node_size": "node_size",
+    "properties.compute_properties.number_of_nodes": "node_count",
+    "properties.ssis_properties.edition": "sku_tier",
+    # fallback fields for compatibility and old behavior
+    "properties.self_contained_interactive_authoring_enabled": "is_primary",
 }
+
+
+def _enrich_integration_runtime(record: dict) -> bool:
+    """Add derived SKU values from integration runtime properties."""
+    ir_type = (record.get("ir_type") or "").strip()
+
+    # metadata: unify separate names
+    record["integration_runtime_type"] = ir_type
+
+    node_size = record.get("node_size")
+    node_count = record.get("node_count")
+
+    if node_size:
+        record["sku_name"] = node_size
+    elif ir_type.lower() == "selfhosted":
+        record["sku_name"] = "SelfHosted"
+    else:
+        record["sku_name"] = ir_type or ""
+
+    if not record.get("sku_tier"):
+        record["sku_tier"] = ir_type or ""
+
+    if node_count is None or node_count == "":
+        record["node_count"] = 0
+    else:
+        try:
+            record["node_count"] = int(node_count)
+        except (ValueError, TypeError):
+            record["node_count"] = 0
+
+    return True
 
 # ---------------------------------------------------------------------------
 # Metric definitions for Data Factory
@@ -162,6 +235,66 @@ DATA_FACTORY_METRIC_SPECS = [
 ]
 
 # ---------------------------------------------------------------------------
+# Post-processor: create combined table with Integration Runtime details
+# ---------------------------------------------------------------------------
+
+def _create_data_factory_combined_table(spark, params, fetched_data: dict) -> None:
+    """Create a combined table of Data Factory resources with Integration Runtime details."""
+    import logging
+    from bronze.core.iceberg import _full_table_name
+
+    logger = logging.getLogger(__name__)
+
+    combined_table = _full_table_name(params, DATA_FACTORY_COMBINED_TABLE)
+    
+    # Get table configs from service definition
+    resources_table = _full_table_name(params, DATA_FACTORY_RESOURCES_TABLE)
+    ir_table = _full_table_name(params, INTEGRATION_RUNTIME_TABLE)
+
+    # Check if tables exist before creating view
+    try:
+        spark.table(resources_table).count()
+        spark.table(ir_table).count()
+    except Exception as e:
+        logger.warning("Tables not ready for view creation, skipping: %s", e)
+        return
+
+    create_table_sql = f"""
+    CREATE TABLE {combined_table} AS
+    SELECT
+        a.resource_id,
+        a.resource_name,
+        a.resource_group,
+        a.region,
+        a.provisioning_state,
+        a.tags,
+        a.service_name,
+        a.client_id,
+        a.account_id,
+        a.cloud_name,
+        a.year_month,
+        a.ingestion_timestamp,
+        a.job_runtime_utc,
+        b.ir_name,
+        b.sku_name,
+        b.sku_tier,
+        b.ir_type,
+        b.node_size,
+        b.node_count
+    FROM {resources_table} a
+    LEFT OUTER JOIN {ir_table} b ON a.resource_id = b.resource_id
+    """
+
+    try:
+        # Drop table if it exists, since Glue catalog doesn't support views
+        spark.sql(f"DROP TABLE IF EXISTS {combined_table}")
+        spark.sql(create_table_sql)
+        logger.info("Created combined Data Factory table: %s", combined_table)
+    except Exception as e:
+        logger.error("Failed to create Data Factory table: %s", e)
+        raise
+
+# ---------------------------------------------------------------------------
 # Service definition
 # ---------------------------------------------------------------------------
 
@@ -175,10 +308,18 @@ DATA_FACTORY_SERVICE = ServiceDefinition(
             field_mapping=DATA_FACTORY_FIELD_MAPPING,
             table_config=DATA_FACTORY_RESOURCES_TABLE,
         ),
+        ResourceFetcher(
+            sdk_client_class=DataFactoryManagementClient,
+            list_method="integration_runtimes.list_by_factory",
+            field_mapping=INTEGRATION_RUNTIME_FIELD_MAPPING,
+            table_config=INTEGRATION_RUNTIME_TABLE,
+            filter_fn=_enrich_integration_runtime,
+        ),
     ],
     metrics=MetricDefinition(
         metric_specs=DATA_FACTORY_METRIC_SPECS,
         resource_id_field="resource_id",
         table_config=DATA_FACTORY_METRICS_TABLE,
     ),
+    post_processor=_create_data_factory_combined_table,
 )

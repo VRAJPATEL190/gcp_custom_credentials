@@ -55,6 +55,7 @@ class ServiceDefinition:
     namespace: str  # e.g. "Microsoft.Compute/virtualMachines"
     resource_fetchers: list  # list of ResourceFetcher
     metrics: Optional[MetricDefinition] = None
+    post_processor: Optional[Callable] = None  # optional post-processing callback(spark, params, fetched_data)
 
 
 def _resolve_attr(obj, dot_path: str):
@@ -80,6 +81,23 @@ def _resolve_method(obj, dot_path: str):
     for segment in dot_path.split("."):
         current = getattr(current, segment)
     return current
+
+
+class _DelegatingResource:
+    """Wrap child + parent to expose parent fields via `factory.*` paths."""
+
+    def __init__(self, child, parent):
+        self._child = child
+        self._parent = parent
+
+    def __getattr__(self, name):
+        if name == "factory":
+            return self._parent
+        if hasattr(self._child, name):
+            return getattr(self._child, name)
+        if hasattr(self._parent, name):
+            return getattr(self._parent, name)
+        raise AttributeError(f"{name} not found in child or parent")
 
 
 class AzureServiceRunner:
@@ -120,6 +138,10 @@ class AzureServiceRunner:
                     self.spark, metrics, self.definition.metrics.table_config, self.params
                 )
 
+        # Run post-processor if defined (e.g., create views, enrichments)
+        if self.definition.post_processor and not self.dry_run:
+            self.definition.post_processor(self.spark, self.params, results)
+
         logger.info("Completed service: %s", self.definition.name)
         return results
 
@@ -129,12 +151,42 @@ class AzureServiceRunner:
             self.credential, self.params.subscription_id
         )
 
-        list_fn = _resolve_method(client, fetcher.list_method)
-        raw_items = list(list_fn())
+        # Special case: integration runtimes are nested under each factory
+        if fetcher.list_method == "integration_runtimes.list_by_factory":
+            raw_items = []
+            for factory in list(client.factories.list()):
+                factory_id = _resolve_attr(factory, "id") or ""
+                factory_name = _resolve_attr(factory, "name") or ""
+                resource_group = ""
+                if "/resourceGroups/" in factory_id:
+                    resource_group = factory_id.split("/resourceGroups/")[1].split("/")[0]
 
-        # Fallback: if primary list returns nothing and a fallback is configured,
-        # iterate over resource groups
-        if not raw_items and fetcher.fallback_list_method:
+                try:
+                    ir_list = list(client.integration_runtimes.list_by_factory(resource_group, factory_name))
+                except Exception:
+                    logger.warning(
+                        "Failed to list integration runtimes for factory %s/%s",
+                        resource_group,
+                        factory_name,
+                        exc_info=True,
+                    )
+                    continue
+
+                # Wrap IR record with reference to factory for field mapping
+                parent_meta = type("FactoryMeta", (), {})()
+                setattr(parent_meta, "id", factory_id)
+                setattr(parent_meta, "name", factory_name)
+                setattr(parent_meta, "resource_group", resource_group)
+
+                for ir in ir_list:
+                    raw_items.append(_DelegatingResource(ir, parent_meta))
+        else:
+            list_fn = _resolve_method(client, fetcher.list_method)
+            raw_items = list(list_fn())
+
+            # Fallback: if primary list returns nothing and a fallback is configured,
+            # iterate over resource groups
+            if not raw_items and fetcher.fallback_list_method:
                 logger.info(
                     "Primary list returned 0 results for %s, trying per-RG fallback.",
                     fetcher.list_method,
@@ -270,3 +322,5 @@ class AzureServiceRunner:
             len(primary_resources),
         )
         return all_metrics
+
+
