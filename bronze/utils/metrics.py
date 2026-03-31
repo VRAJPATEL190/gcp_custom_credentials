@@ -24,6 +24,25 @@ def _floor_timestamp(ts: datetime, interval_minutes: int) -> datetime:
     return ts.replace(hour=floored_minutes // 60, minute=floored_minutes % 60, second=0, microsecond=0)
 
 
+# Registry for synthetic metrics and transformation hooks
+_SYNTHETIC_METRICS = set()
+_TRANSFORM_HOOKS = []
+
+
+def register_synthetic_metrics(names: list):
+    """Register metric names that should not be fetched from Azure Monitor."""
+    for name in names:
+        _SYNTHETIC_METRICS.add(name)
+
+
+def register_transform_hook(hook_fn):
+    """Register a function to transform metric rows after fetching.
+
+    Hook signature: hook_fn(resource_id: str, metric_specs: list, rows: list) -> list
+    """
+    _TRANSFORM_HOOKS.append(hook_fn)
+
+
 def fetch_metrics(
     monitor_client,
     resource_id: str,
@@ -40,37 +59,49 @@ def fetch_metrics(
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     timespan = f"{start_time.strftime(fmt)}/{end_time.strftime(fmt)}"
 
+    # Filter out synthetic metrics before calling Azure
+    azure_specs = [s for s in metric_specs if s.metric_name not in _SYNTHETIC_METRICS]
+
     # Group specs by (metric_name, interval, aggregation) to batch API calls
     call_groups = defaultdict(list)
-    for spec in metric_specs:
+    for spec in azure_specs:
         call_groups[(spec.metric_name, spec.interval, spec.aggregation)].append(spec)
 
     all_rows = []
 
-    for (metric_name, interval, aggregation), specs in call_groups.items():
+    # Only call Azure if we have real metrics to fetch
+    if call_groups:
+        for (metric_name, interval, aggregation), specs in call_groups.items():
+            try:
+                response = monitor_client.metrics.list(
+                    resource_uri=resource_id,
+                    metricnames=metric_name,
+                    timespan=timespan,
+                    interval=interval,
+                    aggregation=aggregation,
+                )
+                interval_minutes = _parse_interval_minutes(interval)
+                data = _extract_data_points(response, aggregation)
+                for ts, value in data:
+                    floored = _floor_timestamp(ts, interval_minutes)
+                    all_rows.append({
+                        "metric_name": metric_name,
+                        "aggregation_type": aggregation,
+                        "timestamp": floored.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "metric_value": round(value, 6),
+                    })
+            except Exception:
+                logger.warning(
+                    "Failed to fetch metric '%s' (%s, %s) for resource %s",
+                    metric_name, aggregation, interval, resource_id, exc_info=True,
+                )
+
+    # Apply transformation hooks (this is where ACI synthetic metrics are added)
+    for hook in _TRANSFORM_HOOKS:
         try:
-            response = monitor_client.metrics.list(
-                resource_uri=resource_id,
-                metricnames=metric_name,
-                timespan=timespan,
-                interval=interval,
-                aggregation=aggregation,
-            )
-            interval_minutes = _parse_interval_minutes(interval)
-            data = _extract_data_points(response, aggregation)
-            for ts, value in data:
-                floored = _floor_timestamp(ts, interval_minutes)
-                all_rows.append({
-                    "metric_name": metric_name,
-                    "aggregation_type": aggregation,
-                    "timestamp": floored.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "metric_value": round(value, 6),
-                })
+            all_rows = hook(resource_id, metric_specs, all_rows)
         except Exception:
-            logger.warning(
-                "Failed to fetch metric '%s' (%s, %s) for resource %s",
-                metric_name, aggregation, interval, resource_id, exc_info=True,
-            )
+            logger.error("Error in metric transform hook for resource %s", resource_id, exc_info=True)
 
     return all_rows
 

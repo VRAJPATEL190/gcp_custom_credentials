@@ -8,6 +8,7 @@ from azure.mgmt.containerinstance import ContainerInstanceManagementClient
 
 from bronze.config.table_config import TableConfig
 from bronze.services.base import MetricDefinition, MetricSpec, ResourceFetcher, ServiceDefinition
+import bronze.utils.metrics as metrics_utils
 
 # ---------------------------------------------------------------------------
 # Proxy classes to handle serialization issues in base.py without modifying it.
@@ -139,7 +140,15 @@ def _enrich_aci(record: dict) -> bool:
     record["cpu_cores_provisioned"] = total_cpu
     record["memory_gb_provisioned"] = total_mem
             
+    # Store capacity in cache for metric conversion
+    if "resource_id" in record:
+        _ACI_CAPACITY_CACHE[record["resource_id"]] = (total_cpu, total_mem)
+
     return True
+
+
+# Global cache to share capacity data between resource fetching and metric calculation
+_ACI_CAPACITY_CACHE = {}
 
 
 # ---------------------------------------------------------------------------
@@ -160,10 +169,15 @@ ACI_SERVICE = ServiceDefinition(
     ],
     metrics=MetricDefinition(
         metric_specs=[
-            MetricSpec("CpuUsage", unit="Count", aggregation="Average", interval="PT5M"),
+            MetricSpec("CpuUsage", unit="cores", aggregation="Average", interval="PT5M"),
             MetricSpec("MemoryUsage", unit="Bytes", aggregation="Average", interval="PT5M"),
             MetricSpec("NetworkBytesReceivedPerSecond", unit="BytesPerSecond", aggregation="Average", interval="PT5M"),
             MetricSpec("NetworkBytesTransmittedPerSecond", unit="BytesPerSecond", aggregation="Average", interval="PT5M"),
+            # Synthetic metrics calculated from raw metrics above
+            MetricSpec("cpu_pct", unit="Percent", aggregation="Average", interval="PT5M"),
+            MetricSpec("mem_pct", unit="Percent", aggregation="Average", interval="PT5M"),
+            MetricSpec("daily_ingress_gb", unit="GB", aggregation="Average", interval="PT5M"),
+            MetricSpec("daily_egress_gb", unit="GB", aggregation="Average", interval="PT5M"),
             # Direct percentage metrics if available (some regions/versions)
             # MetricSpec("CpuPercentage", unit="Percent", aggregation="Average", interval="PT5M"),
             # MetricSpec("MemoryPercentage", unit="Percent", aggregation="Average", interval="PT5M"),
@@ -172,3 +186,62 @@ ACI_SERVICE = ServiceDefinition(
         table_config=ACI_METRICS_TABLE,
     ),
 )
+
+
+# ---------------------------------------------------------------------------
+# Metric transformation
+# ---------------------------------------------------------------------------
+
+def _aci_metric_transformer(resource_id: str, metric_specs: list, rows: list) -> list:
+    """Calculates ACI synthetic metrics from raw metrics in the rows."""
+    # Check for ACI resources
+    if "/Microsoft.ContainerInstance/containerGroups/" not in resource_id or not rows:
+        return rows
+        
+    capacity = _ACI_CAPACITY_CACHE.get(resource_id)
+    total_cpu, total_mem = capacity if capacity else (0.0, 0.0)
+    
+    new_rows = []
+    for row in rows:
+        name = row["metric_name"]
+        val = row.get("metric_value", 0.0)
+        
+        # CPU Percentage (Desired Metric)
+        if name == "CpuUsage":
+            # Convert millicores to cores first
+            val_cores = val / 1000.0
+            row["metric_value"] = val_cores
+            
+            new_row = row.copy()
+            new_row["metric_name"] = "cpu_pct"
+            # Always produce a row, default to 0.0 if capacity is zero
+            new_row["metric_value"] = round((val_cores / total_cpu) * 100.0, 6) if total_cpu > 0 else 0.0
+            new_rows.append(new_row)
+            
+        # Memory Percentage (Desired Metric)
+        elif name == "MemoryUsage":
+            new_row = row.copy()
+            new_row["metric_name"] = "mem_pct"
+            total_mem_bytes = total_mem * 1024**3
+            # Always produce a row, default to 0.0 if capacity is zero
+            new_row["metric_value"] = round((val / total_mem_bytes) * 100.0, 6) if total_mem_bytes > 0 else 0.0
+            new_rows.append(new_row)
+                
+        # Network metrics (Desired Metrics)
+        elif name == "NetworkBytesReceivedPerSecond":
+            new_row = row.copy()
+            new_row["metric_name"] = "daily_ingress_gb"
+            new_row["metric_value"] = round((val * 86400) / (1024**3), 6)
+            new_rows.append(new_row)
+            
+        elif name == "NetworkBytesTransmittedPerSecond":
+            new_row = row.copy()
+            new_row["metric_name"] = "daily_egress_gb"
+            new_row["metric_value"] = round((val * 86400) / (1024**3), 6)
+            new_rows.append(new_row)
+            
+    return rows + new_rows
+
+# Register the ACI synthetic metrics and transformation hook
+metrics_utils.register_synthetic_metrics(["cpu_pct", "mem_pct", "daily_ingress_gb", "daily_egress_gb"])
+metrics_utils.register_transform_hook(_aci_metric_transformer)

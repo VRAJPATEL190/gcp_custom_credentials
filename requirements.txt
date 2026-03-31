@@ -7,5 +7,6 @@ azure-mgmt-resource>=23.0.0
 azure-mgmt-sql>=3.0.1
 azure-mgmt-redis>=14.5.0
 azure-mgmt-appcontainers>=4.0.0
+azure-mgmt-web>=7.0.1
 pandas>=1.5.0
 pyspark>=3.3.0
