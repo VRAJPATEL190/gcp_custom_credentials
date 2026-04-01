@@ -5,7 +5,6 @@ and which Iceberg tables to write them to.
 """
 
 import json
-from datetime import datetime, timezone
 
 from azure.mgmt.containerservice import ContainerServiceClient
 
@@ -15,8 +14,12 @@ from bronze.services.base import MetricDefinition, MetricSpec, ResourceFetcher, 
 
 def _enrich_aks_record(record: dict) -> bool:
     """Enrich AKS record with computed fields. Always returns True (no filtering)."""
-    import json
-    
+    # Coerce any Azure SDK enum types to plain strings (e.g. ManagedClusterSKUName, ManagedClusterSKUTier)
+    for field in ("sku_name", "sku_tier", "power_state", "network_plugin", "outbound_type", "provisioning_state"):
+        val = record.get(field)
+        if val is not None and not isinstance(val, str):
+            record[field] = str(val)
+
     # Add service name
     record["service_name"] = "AKS"
     
@@ -174,40 +177,10 @@ AKS_SERVICE = ServiceDefinition(
     ],
     metrics=MetricDefinition(
         metric_specs=[
-            # Memory metrics
-            MetricSpec("node_memory_working_set_percentage", unit="Percent", aggregation="Average"),
-            MetricSpec("node_memory_working_set_percentage", unit="Percent", aggregation="Percentile", percentile=90),
-            MetricSpec("node_memory_rss_percentage", unit="Percent", aggregation="Average"),
-            MetricSpec("node_memory_working_set_bytes", unit="Bytes", aggregation="Average"),
-            MetricSpec("node_memory_rss_bytes", unit="Bytes", aggregation="Average"),
-            MetricSpec("allocatable_memory_bytes", unit="Bytes", aggregation="Average"),
-            MetricSpec("apiserver_memory_usage_percentage", unit="Percent", aggregation="Average"),
-            MetricSpec("etcd_memory_usage_percentage", unit="Percent", aggregation="Average"),
-            
-            # CPU metrics
-            MetricSpec("node_cpu_usage_percentage", unit="Percent", aggregation="Average"),
-            MetricSpec("node_cpu_usage_percentage", unit="Percent", aggregation="Percentile", percentile=90),
-            MetricSpec("node_cpu_usage_millicores", unit="MilliCores", aggregation="Average"),
-            MetricSpec("allocatable_cpu_cores", unit="Count", aggregation="Average"),
-            MetricSpec("apiserver_cpu_usage_percentage", unit="Percent", aggregation="Average"),
-            MetricSpec("etcd_cpu_usage_percentage", unit="Percent", aggregation="Average"),
-            
-            # Disk metrics
-            MetricSpec("node_disk_usage_percentage", unit="Percent", aggregation="Average"),
-            MetricSpec("node_disk_usage_bytes", unit="Bytes", aggregation="Average"),
-            MetricSpec("etcd_database_usage_percentage", unit="Percent", aggregation="Average"),
-            
-            # Network metrics
-            MetricSpec("node_network_out_bytes", unit="Bytes", aggregation="Average"),
-            MetricSpec("node_network_in_bytes", unit="Bytes", aggregation="Average"),
-            
-            # Cluster health metrics
-            MetricSpec("unneeded_nodes_count", unit="Count", aggregation="Average"),
-            MetricSpec("scale_down_in_cooldown", unit="Count", aggregation="Average"),
-            MetricSpec("apiserver_current_inflight_requests", unit="Count", aggregation="Average"),
-            MetricSpec("unschedulable_pods_count", unit="Count", aggregation="Average"),
-            MetricSpec("cluster_safe_to_autoscale", unit="Count", aggregation="Average"),
-            MetricSpec("pod_count", unit="Count", aggregation="Average"),
+            # Metrics used by AKS_IDLE and AKS_OVERPROVISIONED rules
+            MetricSpec("pod_count", unit="Count",aggregation="Total", interval="P1D"),
+            MetricSpec("node_cpu_usage_percentage", unit="Percent", aggregation="Average", interval="PT5M"),
+            MetricSpec("node_memory_working_set_percentage", unit="Percent", aggregation="Average", interval="PT5M"),
         ],
         resource_id_field="resource_id",
         table_config=AKS_METRICS_TABLE,
