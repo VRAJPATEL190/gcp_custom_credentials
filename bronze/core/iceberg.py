@@ -91,3 +91,37 @@ def save_to_iceberg(
     row_count = len(records)
     logger.info("Saved %d records to %s", row_count, full_name)
     return row_count
+
+
+def write_to_iceberg(
+    spark,
+    df,
+    table_config: TableConfig,
+    params: JobParams,
+) -> None:
+    """Write a Spark DataFrame to an Iceberg table using append mode.
+
+    Creates the table if it doesn't exist, then appends data.
+    """
+    full_name = _full_table_name(params, table_config)
+    _ensure_table_exists(spark, params, table_config)
+
+    df.writeTo(full_name).append()
+    logger.info("Appended rows to %s", full_name)
+
+
+def delete_from_iceberg(
+    spark,
+    table_config: TableConfig,
+    params: JobParams,
+    where_clause: str,
+) -> None:
+    """Delete rows from an Iceberg table matching the given WHERE clause."""
+    full_name = _full_table_name(params, table_config)
+    if not spark.catalog.tableExists(full_name):
+        logger.info("Table %s does not exist, skipping delete.", full_name)
+        return
+
+    delete_sql = f"DELETE FROM {full_name} WHERE {where_clause}"
+    logger.info("Deleting from %s: %s", full_name, delete_sql)
+    spark.sql(delete_sql)

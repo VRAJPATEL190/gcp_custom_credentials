@@ -5,7 +5,7 @@ from typing import Callable, Optional
 from bronze.auth.azure_auth import get_azure_credential
 from bronze.config.job_params import JobParams
 from bronze.config.table_config import TableConfig
-from bronze.core.iceberg import save_to_iceberg
+from bronze.core.iceberg import delete_from_iceberg, save_to_iceberg, write_to_iceberg
 from bronze.core.metadata import stamp_metadata
 from bronze.utils.metrics import fetch_metrics
 
@@ -45,6 +45,7 @@ class MetricDefinition:
     metric_specs: list  # list of MetricSpec
     resource_id_field: str  # field name in fetched records holding the Azure resource ID
     table_config: TableConfig
+    daily_percentile: float = 0.90  # percentile for PT5M hourly aggregation (0.0–1.0)
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,48 @@ class ServiceDefinition:
     namespace: str  # e.g. "Microsoft.Compute/virtualMachines"
     resource_fetchers: list  # list of ResourceFetcher
     metrics: Optional[MetricDefinition] = None
+
+
+# ---------------------------------------------------------------------------
+# Shared daily metrics table configs — all services write to these
+# ---------------------------------------------------------------------------
+
+_DAILY_METRICS_SCHEMA = {
+    "account_id": "string",
+    "aggregation_type": "string",
+    "client_id": "string",
+    "cloud_name": "string",
+    "date": "string",
+    "ingestion_timestamp": "string",
+    "job_runtime_utc": "timestamp",
+    "metric_date": "string",
+    "metric_name": "string",
+    "metric_unit": "string",
+    "metric_value": "double",
+    "namespace": "string",
+    "region": "string",
+    "resource_id": "string",
+    "resource_name": "string",
+    "service_name": "string",
+    "unit": "string",
+    "year_month": "string",
+}
+
+DAILY_METRICS_TABLE = TableConfig(
+    table_name="bronze_azure_metrics",
+    s3_path_suffix="azure/metrics_daily",
+    key_columns=("client_id", "account_id", "resource_id", "metric_date", "metric_name", "aggregation_type"),
+    partition_columns=("client_id", "account_id", "year_month"),
+    column_schema=_DAILY_METRICS_SCHEMA,
+)
+
+DAILY_METRICS_TABLE_V2 = TableConfig(
+    table_name="bronze_azure_daily_metrics",
+    s3_path_suffix="azure/daily_metrics",
+    key_columns=("client_id", "account_id", "resource_id", "metric_date", "metric_name", "aggregation_type"),
+    partition_columns=("client_id", "account_id", "year_month"),
+    column_schema=_DAILY_METRICS_SCHEMA,
+)
 
 
 def _resolve_attr(obj, dot_path: str):
@@ -119,6 +162,7 @@ class AzureServiceRunner:
                 save_to_iceberg(
                     self.spark, metrics, self.definition.metrics.table_config, self.params
                 )
+                self._save_daily_metrics()
 
         logger.info("Completed service: %s", self.definition.name)
         return results
@@ -270,3 +314,153 @@ class AzureServiceRunner:
             len(primary_resources),
         )
         return all_metrics
+
+    def _save_daily_metrics(self) -> None:
+        """Aggregate raw metrics from bronze_azure_metrics_v2 to daily values
+        and write to bronze_azure_metrics and bronze_azure_daily_metrics.
+
+        Queries the Iceberg table (not in-memory data) so that accumulated data
+        from all previous runs is included.
+
+        PT5M/PT1H metrics: PERCENTILE_APPROX per hour -> AVG of hourly values per day.
+        P1D metrics: use metric_value directly (already daily).
+        Uses a rolling DELETE + INSERT pattern per service, scoped to window_days.
+        """
+        from datetime import datetime, timezone
+
+        from pyspark.sql import functions as F
+
+        metrics_def = self.definition.metrics
+        source_table = metrics_def.table_config
+        full_source = f"{self.params.iceberg_catalog}.{self.params.iceberg_database}.{source_table.table_name}"
+        service_name = self.definition.name
+        percentile = metrics_def.daily_percentile
+        window_days = self.params.window_days
+
+        if not self.spark.catalog.tableExists(full_source):
+            logger.warning("Source metrics table %s does not exist, skipping daily aggregation.", full_source)
+            return
+
+        # Split metric specs into sub-daily (PT5M/PT1H) vs daily (P1D)
+        sub_daily_metrics = []
+        p1d_metrics = []
+        for spec in metrics_def.metric_specs:
+            if spec.interval == "P1D":
+                p1d_metrics.append(spec)
+            else:
+                sub_daily_metrics.append(spec)
+
+        date_filter = f"CAST(metric_date AS DATE) >= DATE_SUB(CURRENT_DATE(), {window_days})"
+        daily_queries = []
+
+        # --- Sub-daily path (PT5M/PT1H): hourly percentile -> daily AVG ---
+        if sub_daily_metrics:
+            sub_daily_names = ", ".join(f"'{s.metric_name}'" for s in sub_daily_metrics)
+
+            hourly_query = f"""
+            SELECT resource_id, metric_name, metric_date,
+                AVG(hourly_value) as daily_avg_value
+            FROM (
+                SELECT resource_id, metric_name, metric_date,
+                    HOUR(CAST(date AS TIMESTAMP)) as hr,
+                    PERCENTILE_APPROX(metric_value, {percentile}) as hourly_value
+                FROM {full_source}
+                WHERE service_name = '{service_name}'
+                  AND {date_filter}
+                  AND metric_name IN ({sub_daily_names})
+                  AND LOWER(aggregation_type) = 'average'
+                GROUP BY resource_id, metric_name, metric_date, HOUR(CAST(date AS TIMESTAMP))
+            ) hourly_agg
+            GROUP BY resource_id, metric_name, metric_date
+            """
+            daily_queries.append(hourly_query)
+
+        # --- P1D path: already daily, use metric_value directly ---
+        if p1d_metrics:
+            p1d_clauses = []
+            for spec in p1d_metrics:
+                p1d_clauses.append(
+                    f"(metric_name = '{spec.metric_name}' AND LOWER(aggregation_type) = '{spec.aggregation.lower()}')"
+                )
+            p1d_filter = " OR ".join(p1d_clauses)
+
+            p1d_query = f"""
+            SELECT resource_id, metric_name, metric_date,
+                metric_value as daily_avg_value
+            FROM {full_source}
+            WHERE service_name = '{service_name}'
+              AND {date_filter}
+              AND ({p1d_filter})
+            """
+            daily_queries.append(p1d_query)
+
+        if not daily_queries:
+            logger.info("No metrics to aggregate for service %s", service_name)
+            return
+
+        combined_query = " UNION ALL ".join(daily_queries)
+        daily_df = self.spark.sql(combined_query)
+
+        now_ts = datetime.now(timezone.utc)
+        now_str = now_ts.strftime("%Y-%m-%d %H:%M:%S")
+
+        # Build aggregation_type CASE expression from metric specs
+        agg_type_map = {spec.metric_name: spec.aggregation for spec in metrics_def.metric_specs}
+        agg_cases = " ".join(
+            f"WHEN metric_name = '{m}' THEN '{a}'" for m, a in agg_type_map.items()
+        )
+        agg_type_expr = f"CASE {agg_cases} ELSE 'Average' END" if agg_cases else "'Average'"
+
+        # Enrich with resource_name and region from the raw metrics table
+        resource_lookup = self.spark.sql(f"""
+            SELECT DISTINCT resource_id, resource_name, region
+            FROM {full_source}
+            WHERE service_name = '{service_name}'
+              AND {date_filter}
+        """)
+
+        daily_df = (
+            daily_df
+            .join(resource_lookup, on="resource_id", how="left")
+            .withColumn("client_id", F.lit(self.params.client_id))
+            .withColumn("account_id", F.lit(self.params.subscription_id))
+            .withColumn("service_name", F.lit(service_name))
+            .withColumn("namespace", F.lit(self.definition.namespace))
+            .withColumn("date", F.col("metric_date"))
+            .withColumn("metric_value", F.col("daily_avg_value"))
+            .withColumn("unit", F.lit(""))
+            .withColumn("cloud_name", F.lit("azure"))
+            .withColumn("year_month", F.date_format(F.to_date(F.col("metric_date")), "yyyy-MM"))
+            .withColumn("ingestion_timestamp", F.lit(now_str))
+            .withColumn("job_runtime_utc", F.lit(now_ts))
+            .withColumn("metric_unit", F.lit(""))
+            .withColumn("aggregation_type", F.expr(agg_type_expr))
+            .select(*_DAILY_METRICS_SCHEMA.keys())
+        )
+
+        daily_df.cache()
+        row_count = daily_df.count()
+        logger.info("[DAILY_METRICS] Aggregated %d daily metric rows for service %s", row_count, service_name)
+
+        if row_count == 0:
+            daily_df.unpersist()
+            return
+
+        # Write for primary client_id, and additional_client_id if set
+        client_ids = [self.params.client_id]
+        if self.params.additional_client_id:
+            client_ids.append(self.params.additional_client_id)
+
+        for cid in client_ids:
+            client_df = daily_df.withColumn("client_id", F.lit(cid))
+            where_clause = (
+                f"client_id = '{cid}' AND service_name = '{service_name}'"
+                f" AND CAST(metric_date AS DATE) >= DATE_SUB(CURRENT_DATE(), {window_days})"
+            )
+
+            for table_config in (DAILY_METRICS_TABLE, DAILY_METRICS_TABLE_V2):
+                delete_from_iceberg(self.spark, table_config, self.params, where_clause)
+                write_to_iceberg(self.spark, client_df, table_config, self.params)
+                logger.info("[DAILY_METRICS] Saved to %s for client_id=%s", table_config.table_name, cid)
+
+        daily_df.unpersist()
