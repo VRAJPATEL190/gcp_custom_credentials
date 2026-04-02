@@ -1,6 +1,31 @@
 """Azure Container Registry (ACR) service definition — pure config, no logic.
 
-Fetches Container Registries and (optionally) their Azure Monitor metrics.
+Fetches Container Registries and their Azure Monitor metrics.
+
+Supported metrics (Microsoft.ContainerRegistry/registries):
+  TotalPullCount    — Count, Total   — total image pulls       (P1D interval)
+  TotalPushCount    — Count, Total   — total image pushes      (P1D interval)
+  StorageUsed       — Bytes, Average — storage consumed        (PT15M interval;
+                      NOTE: Azure Monitor minimum documented grain is PT1H — data
+                      may be returned at hourly granularity regardless of the
+                      PT15M request)
+
+Optional metrics (commented out, enable as needed):
+  SuccessfulPullCount  — Count, Total   — successful pulls (subset of TotalPullCount)
+  SuccessfulPushCount  — Count, Total   — successful pushes (subset of TotalPushCount)
+  RunDuration          — MilliSeconds, Total — ACR Task run duration (non-zero only when
+                         Tasks are configured on the registry)
+  AgentPoolCPUTime     — Seconds, Total — ACR Task agent pool CPU time (non-zero only
+                         when dedicated agent pools are configured)
+
+Recommendation rules context:
+  IDLE          — TotalPullCount ≈ 0 over the window period indicates a registry that
+                  is not being consumed (no active consumers pulling images).
+  Overprovisioned — StorageUsed << tier capacity (Basic 10 GiB / Standard 100 GiB /
+                    Premium 500 GiB) combined with low pull/push counts suggests a
+                    downgrade from Premium → Standard or Standard → Basic is possible.
+                    The uses_premium_features and premium_feature_flags columns (from
+                    the resources table) provide additional guard-rails.
 """
 
 from azure.mgmt.containerregistry import ContainerRegistryManagementClient
@@ -164,13 +189,35 @@ ACR_SERVICE = ServiceDefinition(
     ],
     metrics=MetricDefinition(
         metric_specs=[
-            # Azure Monitor supported metrics for Microsoft.ContainerRegistry/registries:
-            # - TotalPullCount (Count, Total)
-            # - TotalPushCount (Count, Total)
-            # - StorageUsed (Bytes, Average)
-            MetricSpec("TotalPullCount", unit="Count", aggregation="Average"),
-            MetricSpec("TotalPushCount", unit="Count", aggregation="Average"),
-            MetricSpec("StorageUsed", unit="Bytes", aggregation="Average"),
+            # --- Activity metrics (Total aggregation, P1D interval) ---
+            # TotalPullCount / TotalPushCount are cumulative counters; P1D yields one
+            # value per day representing the total for that calendar day, which is
+            # consumed directly by the daily aggregation path in _save_daily_metrics.
+            MetricSpec("TotalPullCount", unit="Count", aggregation="Total", interval="P1D"),
+            MetricSpec("TotalPushCount", unit="Count", aggregation="Total", interval="P1D"),
+
+            # --- Storage metric (Average aggregation, PT15M interval) ---
+            # StorageUsed is a point-in-time gauge (not a counter); Average is the
+            # correct aggregation. Azure Monitor's documented minimum time grain for
+            # this metric is PT1H — data may be returned at hourly granularity.
+            MetricSpec("StorageUsed", unit="Bytes", aggregation="Average", interval="PT1H"),
+
+            # --- Optional metrics (uncomment to enable) ---
+            # SuccessfulPullCount: successful pulls — compare with TotalPullCount to
+            # compute a pull success/failure rate.
+            # MetricSpec("SuccessfulPullCount", unit="Count", aggregation="Total", interval="P1D"),
+
+            # SuccessfulPushCount: successful pushes — compare with TotalPushCount to
+            # compute a push success/failure rate.
+            # MetricSpec("SuccessfulPushCount", unit="Count", aggregation="Total", interval="P1D"),
+
+            # RunDuration: ACR Task run duration in milliseconds — non-zero only when
+            # Tasks are configured.  Useful to detect active use of ACR Tasks (cost signal).
+            # MetricSpec("RunDuration", unit="MilliSeconds", aggregation="Total", interval="P1D"),
+
+            # AgentPoolCPUTime: CPU seconds consumed by dedicated agent pools —
+            # non-zero only when custom agent pools are provisioned.
+            # MetricSpec("AgentPoolCPUTime", unit="Seconds", aggregation="Total", interval="P1D"),
         ],
         resource_id_field="resource_id",
         table_config=ACR_METRICS_TABLE,
