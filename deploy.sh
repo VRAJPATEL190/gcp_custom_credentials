@@ -8,7 +8,7 @@ S3_BUCKET="finomics-custom-recommendations-helper"
 S3_PREFIX="prod/bronze"
 ENTRY_SCRIPT="glue_entry.py"
 LIB_DIR="bronze"
-ZIP_NAME="bronze_yash.zip"
+ZIP_NAME="bronze.zip"
 
 # ---------------------------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
