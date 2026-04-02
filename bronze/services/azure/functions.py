@@ -280,32 +280,6 @@ def _enrich_functions(record: dict) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Per-resource metric spec overrides
-# ---------------------------------------------------------------------------
-
-_CPU_PERCENTAGE_SPEC = MetricSpec(
-    "CpuPercentage", unit="Percent", aggregation="Average", interval="PT1M"
-)
-
-
-def _functions_per_resource_specs(resource: dict, default_specs: list) -> list:
-    """Return metric specs adjusted for this specific function app.
-
-    CpuPercentage is only valid for Flex Consumption plan apps
-    (Microsoft.Web/sites). For all other plan types Azure returns BadRequest.
-    We append it to the default specs only when plan_type == 'Flex Consumption'
-    so non-Flex apps never attempt to fetch it.
-    """
-    if resource.get("plan_type") == "Flex Consumption":
-        logger.info(
-            "Function app %s is Flex Consumption — including CpuPercentage metric.",
-            resource.get("resource_name", resource.get("resource_id", "unknown")),
-        )
-        return list(default_specs) + [_CPU_PERCENTAGE_SPEC]
-    return default_specs
-
-
-# ---------------------------------------------------------------------------
 # Service definition
 # ---------------------------------------------------------------------------
 
@@ -324,9 +298,9 @@ FUNCTIONS_SERVICE = ServiceDefinition(
     metrics=MetricDefinition(
         metric_specs=[
             # Base metrics — valid for ALL plan types (Consumption, Premium, Dedicated, Flex)
-            MetricSpec("FunctionExecutionCount", unit="Count", aggregation="Total", interval="PT1M"),
-            MetricSpec("FunctionExecutionUnits", unit="Count", aggregation="Total", interval="PT1M"),
-            MetricSpec("MemoryWorkingSet", unit="Bytes", aggregation="Average", interval="PT1M"),
+            MetricSpec("FunctionExecutionCount", unit="Count", aggregation="Total", interval="PT1D"),
+            MetricSpec("FunctionExecutionUnits", unit="Count", aggregation="Total", interval="PT1D"),
+            MetricSpec("MemoryWorkingSet", unit="Bytes", aggregation="Average", interval="PT15M"),
             # MetricSpec("InstanceCount", unit="Count", aggregation="Average", interval="PT1M"),
             # MetricSpec("Http5xx", unit="Count", aggregation="Total", interval="PT1M"),
             # MetricSpec("Http2xx", unit="Count", aggregation="Total", interval="PT1M"),
@@ -336,11 +310,11 @@ FUNCTIONS_SERVICE = ServiceDefinition(
             # MetricSpec("AverageResponseTime", unit="Seconds", aggregation="Average", interval="PT1M"),
             # MetricSpec("AppConnections", unit="Count", aggregation="Average", interval="PT1M"),
             # MetricSpec("HealthCheckStatus", unit="Count", aggregation="Average", interval="PT1M"),
-            # NOTE: CpuPercentage is Flex Consumption only — added automatically via
-            # per_resource_specs_fn below for apps where plan_type == 'Flex Consumption'.
+            # NOTE: CpuPercentage is valid ONLY for Flex Consumption plans.
+            # Azure Monitor returns BadRequest for all other plan types.
+            # Do NOT add it here without a per-resource guard.
         ],
         resource_id_field="resource_id",
         table_config=FUNCTIONS_METRICS_TABLE,
-        per_resource_specs_fn=_functions_per_resource_specs,
     ),
 )
