@@ -6,6 +6,7 @@ azure-mgmt-monitor>=6.0.0
 azure-mgmt-resource>=23.0.0
 azure-mgmt-search>=9.2.0
 azure-mgmt-loganalytics
+azure-mgmt-network>=25.0.0
 pandas>=1.5.0
 pyspark>=3.3.0
 azure-mgmt-network>=30.0.0
