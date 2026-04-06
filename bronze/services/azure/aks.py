@@ -5,73 +5,95 @@ and which Iceberg tables to write them to.
 """
 
 import json
+import logging
 
 from azure.mgmt.containerservice import ContainerServiceClient
 
 from bronze.config.table_config import TableConfig
 from bronze.services.base import MetricDefinition, MetricSpec, ResourceFetcher, ServiceDefinition
 
+logger = logging.getLogger(__name__)
 
-def _enrich_aks_record(record: dict) -> bool:
-    """Enrich AKS record with computed fields. Always returns True (no filtering)."""
-    # Coerce any Azure SDK enum types to plain strings (e.g. ManagedClusterSKUName, ManagedClusterSKUTier)
-    for field in ("sku_name", "sku_tier", "power_state", "network_plugin", "outbound_type", "provisioning_state"):
-        val = record.get(field)
-        if val is not None and not isinstance(val, str):
-            record[field] = str(val)
+# ---------------------------------------------------------------------------
+# Wrapper client — enriches AKS clusters with computed node pool fields
+# ---------------------------------------------------------------------------
 
-    # Add service name
-    record["service_name"] = "AKS"
-    
-    # Extract node pool information from agent_pool_profiles
-    agent_pool_profiles_raw = record.get("agent_pool_profiles")
-    
-    if agent_pool_profiles_raw:
-        # Parse if it's a JSON string, otherwise use as-is
-        if isinstance(agent_pool_profiles_raw, str):
-            try:
-                agent_pool_profiles = json.loads(agent_pool_profiles_raw)
-            except (json.JSONDecodeError, TypeError):
-                agent_pool_profiles = []
-        else:
-            agent_pool_profiles = agent_pool_profiles_raw if isinstance(agent_pool_profiles_raw, list) else []
-        
-        # Calculate total node count and extract primary pool info
-        total_node_count = 0
+
+class _ClusterLister:
+    """Proxy that exposes a no-arg list_all() over all AKS clusters, with enrichment."""
+
+    def __init__(self, client: ContainerServiceClient):
+        self._client = client
+
+    def list_all(self):
+        clusters = list(self._client.managed_clusters.list())
+        return [_EnrichedCluster(c) for c in clusters]
+
+
+class _EnrichedCluster:
+    """Wraps a ManagedCluster SDK object, adding computed and flattened attributes."""
+
+    def __init__(self, cluster):
+        self.id = cluster.id
+        self.name = cluster.name
+        self.location = cluster.location
+
+        # Coerce SKU enums to strings
+        sku = getattr(cluster, "sku", None)
+        sku_name_val = getattr(sku, "name", None) if sku else None
+        sku_tier_val = getattr(sku, "tier", None) if sku else None
+        self.sku_name = str(sku_name_val) if sku_name_val is not None else None
+        self.sku_tier = str(sku_tier_val) if sku_tier_val is not None else None
+
+        self.kubernetes_version = getattr(cluster, "kubernetes_version", None)
+        self.fqdn = getattr(cluster, "fqdn", None)
+        self.provisioning_state = str(cluster.provisioning_state) if cluster.provisioning_state else None
+
+        power_state = getattr(cluster, "power_state", None)
+        self.power_state = str(getattr(power_state, "code", None)) if power_state else None
+
+        self.enable_rbac = getattr(cluster, "enable_rbac", None)
+
+        # Flatten network profile
+        np = getattr(cluster, "network_profile", None)
+        network_plugin = getattr(np, "network_plugin", None) if np else None
+        outbound_type = getattr(np, "outbound_type", None) if np else None
+        self.network_plugin = str(network_plugin) if network_plugin is not None else None
+        self.outbound_type = str(outbound_type) if outbound_type is not None else None
+
+        self.tags = getattr(cluster, "tags", None)
+
+        # Compute node pool stats from agent_pool_profiles
+        profiles = getattr(cluster, "agent_pool_profiles", None) or []
+        total_count = 0
         primary_vm_size = None
-        node_pools_summary = []
-        
-        for pool in agent_pool_profiles:
-            if isinstance(pool, dict):
-                pool_name = pool.get("name", "unknown")
-                pool_count = pool.get("count", 0)
-                pool_vm_size = pool.get("vm_size", "unknown")
-                pool_mode = pool.get("mode", "User")
-                
-                total_node_count += pool_count
-                node_pools_summary.append({
-                    "name": pool_name,
-                    "count": pool_count,
-                    "vm_size": pool_vm_size,
-                    "mode": pool_mode,
-                })
-                
-                # Use the first pool's VM size as the primary
-                if primary_vm_size is None:
-                    primary_vm_size = pool_vm_size
-        
-        record["node_count"] = total_node_count
-        record["node_vm_size"] = primary_vm_size
-        record["node_pools_summary"] = json.dumps(node_pools_summary)
-    else:
-        record["node_count"] = None
-        record["node_vm_size"] = None
-        record["node_pools_summary"] = None
-    
-    # Remove the raw agent_pool_profiles field as it's not in the schema
-    record.pop("agent_pool_profiles", None)
-    
-    return True
+        pools_summary = []
+        for pool in profiles:
+            count = getattr(pool, "count", 0) or 0
+            vm_size = getattr(pool, "vm_size", "unknown")
+            mode = getattr(pool, "mode", "User")
+            pool_name = getattr(pool, "name", "unknown")
+            total_count += count
+            pools_summary.append({"name": pool_name, "count": count, "vm_size": vm_size, "mode": str(mode)})
+            if primary_vm_size is None:
+                primary_vm_size = vm_size
+
+        self.node_count = total_count if profiles else None
+        self.node_vm_size = primary_vm_size
+        self.node_pools_summary = json.dumps(pools_summary) if profiles else None
+
+
+class AKSClient:
+    """Wraps ContainerServiceClient to provide an enriched clusters.list_all() interface.
+
+    The AzureServiceRunner instantiates this as sdk_client_class(credential, sub_id)
+    and then calls _resolve_method(client, "clusters.list_all")().
+    """
+
+    def __init__(self, credential, subscription_id):
+        self._client = ContainerServiceClient(credential, subscription_id)
+        self.clusters = _ClusterLister(self._client)
+
 
 # ---------------------------------------------------------------------------
 # Table configs
@@ -146,16 +168,18 @@ AKS_FIELD_MAPPING = {
     "id": "resource_id",
     "name": "resource_name",
     "location": "region",
-    "sku.name": "sku_name",
-    "sku.tier": "sku_tier",
+    "sku_name": "sku_name",
+    "sku_tier": "sku_tier",
     "kubernetes_version": "kubernetes_version",
     "fqdn": "fqdn",
     "provisioning_state": "provisioning_state",
-    "power_state.code": "power_state",
+    "power_state": "power_state",
     "enable_rbac": "enable_rbac",
-    "network_profile.network_plugin": "network_plugin",
-    "network_profile.outbound_type": "outbound_type",
-    "agent_pool_profiles": "agent_pool_profiles",  # Will be processed by filter_fn
+    "network_plugin": "network_plugin",
+    "outbound_type": "outbound_type",
+    "node_count": "node_count",
+    "node_vm_size": "node_vm_size",
+    "node_pools_summary": "node_pools_summary",
     "tags": "tags",
 }
 
@@ -168,17 +192,16 @@ AKS_SERVICE = ServiceDefinition(
     namespace="Microsoft.ContainerService/managedClusters",
     resource_fetchers=[
         ResourceFetcher(
-            sdk_client_class=ContainerServiceClient,
-            list_method="managed_clusters.list",
+            sdk_client_class=AKSClient,
+            list_method="clusters.list_all",
             field_mapping=AKS_FIELD_MAPPING,
             table_config=AKS_RESOURCES_TABLE,
-            filter_fn=_enrich_aks_record,
         ),
     ],
     metrics=MetricDefinition(
         metric_specs=[
             # Metrics used by AKS_IDLE and AKS_OVERPROVISIONED rules
-            MetricSpec("pod_count", unit="Count",aggregation="Total", interval="P1D"),
+            MetricSpec("pod_count", unit="Count", aggregation="Total", interval="P1D"),
             MetricSpec("node_cpu_usage_percentage", unit="Percent", aggregation="Average", interval="PT5M"),
             MetricSpec("node_memory_working_set_percentage", unit="Percent", aggregation="Average", interval="PT5M"),
         ],
