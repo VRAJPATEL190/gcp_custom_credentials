@@ -127,10 +127,10 @@ SERVICE_BUS_SERVICE = ServiceDefinition(
             MetricSpec("NamespaceMemoryUsage", unit="Percent", aggregation="Average", interval="PT5M"),
             
             # Additional useful metrics
-            MetricSpec("OutgoingMessages", unit="Count", aggregation="Total", interval="P1D"),
-            MetricSpec("ServerErrors", unit="Count", aggregation="Total", interval="P1D"),
-            MetricSpec("UserErrors", unit="Count", aggregation="Total", interval="P1D"),
-            MetricSpec("Size", unit="Bytes", aggregation="Average", interval="PT5M"),
+            # MetricSpec("OutgoingMessages", unit="Count", aggregation="Total", interval="P1D"),
+            # MetricSpec("ServerErrors", unit="Count", aggregation="Total", interval="P1D"),
+            # MetricSpec("UserErrors", unit="Count", aggregation="Total", interval="P1D"),
+            # MetricSpec("Size", unit="Bytes", aggregation="Average", interval="PT5M"),
         ],
         resource_id_field="resource_id",
         table_config=SERVICE_BUS_METRICS_TABLE,
