@@ -154,6 +154,11 @@ class AzureServiceRunner:
                 save_to_iceberg(self.spark, resources, fetcher.table_config, self.params)
                 current_ids = [r.get("resource_id") for r in resources if r.get("resource_id")]
                 remove_stale_resources(self.spark, fetcher.table_config, self.params, current_ids)
+                if self.params.additional_client_id:
+                    remove_stale_resources(
+                        self.spark, fetcher.table_config, self.params, current_ids,
+                        client_id_override=self.params.additional_client_id,
+                    )
             if i == 0:
                 primary_resources = resources
 

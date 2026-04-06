@@ -98,19 +98,20 @@ def remove_stale_resources(
     table_config: TableConfig,
     params: JobParams,
     current_resource_ids: list,
-) -> int:
+    client_id_override: str = None,
+) -> None:
     """Delete rows from an Iceberg table whose resource_id is not in the current fetch.
 
-    Scoped to the current client_id and account_id so other tenants are untouched.
-    Returns the number of rows deleted.
+    Scoped to client_id and account_id so other tenants are untouched.
+    Use client_id_override to clean up for the additional_client_id.
     """
     full_name = _full_table_name(params, table_config)
     if not spark.catalog.tableExists(full_name):
-        return 0
+        return
 
     if not current_resource_ids:
         logger.info("No current resource IDs provided, skipping stale cleanup for %s.", full_name)
-        return 0
+        return
 
     # Register current resource IDs as a temp view for the NOT IN check
     import pandas as pd
@@ -123,18 +124,16 @@ def remove_stale_resources(
     stale_view = f"current_rids_{table_config.table_name}"
     rid_df.createOrReplaceTempView(stale_view)
 
+    client_id = client_id_override or params.client_id
+
     delete_sql = f"""
         DELETE FROM {full_name}
-        WHERE client_id = '{params.client_id}'
+        WHERE client_id = '{client_id}'
           AND account_id = '{params.subscription_id}'
           AND resource_id NOT IN (SELECT resource_id FROM {stale_view})
     """
-    logger.info("Removing stale resources from %s", full_name)
+    logger.info("Removing stale resources from %s for client_id=%s", full_name, client_id)
     spark.sql(delete_sql)
-
-    # Spark DELETE doesn't return a count directly; log the action
-    logger.info("Stale resource cleanup complete for %s", full_name)
-    return 0
 
 
 def write_to_iceberg(
