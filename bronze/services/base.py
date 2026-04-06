@@ -5,7 +5,7 @@ from typing import Callable, Optional
 from bronze.auth.azure_auth import get_azure_credential
 from bronze.config.job_params import JobParams
 from bronze.config.table_config import TableConfig
-from bronze.core.iceberg import delete_from_iceberg, save_to_iceberg, write_to_iceberg
+from bronze.core.iceberg import delete_from_iceberg, remove_stale_resources, save_to_iceberg, write_to_iceberg
 from bronze.core.metadata import stamp_metadata
 from bronze.utils.metrics import fetch_metrics
 
@@ -152,6 +152,8 @@ class AzureServiceRunner:
             results[fetcher.table_config.table_name] = resources
             if not self.dry_run:
                 save_to_iceberg(self.spark, resources, fetcher.table_config, self.params)
+                current_ids = [r.get("resource_id") for r in resources if r.get("resource_id")]
+                remove_stale_resources(self.spark, fetcher.table_config, self.params, current_ids)
             if i == 0:
                 primary_resources = resources
 
