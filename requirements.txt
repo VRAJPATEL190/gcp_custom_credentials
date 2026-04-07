@@ -2,12 +2,15 @@ boto3>=1.28.0
 azure-identity>=1.15.0
 azure-mgmt-compute>=30.0.0
 azure-mgmt-containerregistry>=10.3.0
+azure-mgmt-containerservice>=30.0.0
 azure-mgmt-monitor>=6.0.0
 azure-mgmt-network>=25.0.0
 azure-mgmt-resource>=23.0.0
+azure-mgmt-servicebus>=8.0.0
 azure-mgmt-sql>=3.0.0
 azure-mgmt-search>=9.2.0
 azure-mgmt-loganalytics
 azure-mgmt-rdbms>=10.0.0
 pandas>=1.5.0
 pyspark>=3.3.0
+azure-mgmt-network>=30.0.0
