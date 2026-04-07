@@ -198,16 +198,6 @@ class AzureServiceRunner:
                 value = _resolve_attr(item, azure_path)
                 if isinstance(value, (dict, list)):
                     value = json.dumps(value)
-                elif value is not None and type(value) not in (str, int, float, bool):
-                    print(f"Coercing value of type {type(value)}, Value: {value} to str for field {output_field}")
-                    # Azure SDK enums (e.g. SkuName, ZoneRedundancy, PublicNetworkAccess)
-                    # subclass str or int, so isinstance(value, str) returns True for them —
-                    # but razorvine (Spark's JVM-side unpickler) still sees them as Python
-                    # class objects and fails to reconstruct them on executors.
-                    # Using type(value) exact-match (not isinstance) catches these subclasses
-                    # and coerces them to plain built-in str/int/float/bool primitives that
-                    # razorvine can safely round-trip.
-                    value = str(value)
                 record[output_field] = value
             stamp_metadata(record, self.params)
             record["service_name"] = self.definition.name

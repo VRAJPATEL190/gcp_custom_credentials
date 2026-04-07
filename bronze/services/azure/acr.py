@@ -139,7 +139,20 @@ def _acr_premium_flags(record: dict) -> bool:
 
     This is implemented as a filter_fn so it runs after mapping + metadata.
     It never filters out records; it only enriches them.
+
+    Also coerces Azure SDK string-enum objects to plain str before writing.
+    ACR SDK enums (SkuName, ZoneRedundancy, PublicNetworkAccess, …) all
+    subclass str, so isinstance(v, str) is True for them — but razorvine
+    (Spark's JVM-side unpickler) still sees them as Python class objects and
+    cannot reconstruct them on executors.
+    The condition `isinstance(val, str) and type(val) is not str` targets only
+    str subclasses (SDK enums), leaving datetime/int/float/bool and every other
+    type completely untouched so TimestampType columns remain valid datetime objects.
     """
+    for key, val in record.items():
+        if val is not None and isinstance(val, str) and type(val) is not str:
+            record[key] = str(val)
+
     flags = []
 
     sku = (record.get("sku_name") or "").lower()
