@@ -1,2 +1,12 @@
 __pycache__/
 output/
+venv/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.coverage
+local_test*.py
+test_*_local.py
+*.zip
+.DS_Store
